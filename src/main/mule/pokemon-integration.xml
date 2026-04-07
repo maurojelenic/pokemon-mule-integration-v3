@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <http:listener-config name="httpListenerConfig" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="8082" />
+    </http:listener-config>
+
+    <http:request-config name="pokeApiConfig" doc:name="PokeAPI Request config">
+        <http:request-connection protocol="HTTPS" host="pokeapi.co" port="443" />
+    </http:request-config>
+
+    <flow name="get-pokemon-flow">
+        <http:listener config-ref="httpListenerConfig"
+                       path="/pokemon/{idOrName}"
+                       allowedMethods="GET"
+                       doc:name="GET /pokemon/{idOrName}">
+            <http:response statusCode="#[vars.httpStatus default 200]">
+                <http:headers><![CDATA[#[output application/java --- {"Content-Type": "application/json"}]]]></http:headers>
+            </http:response>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[payload]]]></http:body>
+                <http:headers><![CDATA[#[output application/java --- {"Content-Type": "application/json"}]]]></http:headers>
+            </http:error-response>
+        </http:listener>
+
+        <set-variable variableName="idOrName"
+                      value="#[(attributes.uriParams.idOrName default '') as String]"
+                      doc:name="Set idOrName"/>
+
+        <choice doc:name="Validate input">
+            <when expression="#[isEmpty(trim(vars.idOrName))]">
+                <set-variable variableName="httpStatus" value="#[400]" />
+                <set-payload
+                    value='#[output application/json ---
+{
+  success: false,
+  error: {
+    code: "BAD_REQUEST",
+    message: "The path parameter idOrName is required."
+  }
+}]'/>
+            </when>
+
+            <otherwise>
+                <logger level="INFO"
+                        doc:name="Start log"
+                        message='#[%dw 2.0
+output application/json
+---
+{
+  message: "Request received",
+  idOrName: vars.idOrName
+}]' />
+
+                <http:request method="GET"
+                              config-ref="pokeApiConfig"
+                              path="#['/api/v2/pokemon/' ++ vars.idOrName]"
+                              sendBodyMode="NEVER"
+                              doc:name="Call PokeAPI" />
+
+                <ee:transform doc:name="Map Pokemon Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  success: true,
+  data: {
+    id: payload.id,
+    name: payload.name,
+    baseExperience: payload.base_experience,
+    height: payload.height,
+    weight: payload.weight,
+    isDefault: payload.is_default,
+    order: payload.order,
+    abilities: (payload.abilities default []) map (item) -> {
+      name: item.ability.name,
+      isHidden: item.is_hidden,
+      slot: item.slot
+    },
+    types: (payload.types default []) map (item) -> {
+      slot: item.slot
+    },
+    stats: (payload.stats default []) map (item) -> {
+      name: item.stat.name,
+      baseStat: item.base_stat,
+      effort: item.effort
+    },
+    sprite: payload.sprites.front_default default null
+  }
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            
+</otherwise>
+        </choice>
+
+        <error-handler>
+            <on-error-continue type="HTTP:NOT_FOUND" logException="false" doc:name="Handle 404 from PokeAPI">
+                <set-variable variableName="httpStatus" value="#[404]" />
+                <set-payload
+                    value='#[output application/json ---&#10;{&#10;  success: false,&#10;  error: {&#10;    code: "POKEMON_NOT_FOUND",&#10;    message: "Pokemon not found",&#10;    name: vars.idOrName&#10;  }&#10;}]'/>
+            </on-error-continue>
+
+            <on-error-continue type="HTTP:TIMEOUT" logException="true" doc:name="Handle timeout">
+                <set-variable variableName="httpStatus" value="#[504]" />
+                <set-payload
+                    value='#[output application/json ---
+{
+  success: false,
+  error: {
+    code: "UPSTREAM_TIMEOUT",
+    message: "Timeout calling PokeAPI"
+  }
+}]'/>
+            </on-error-continue>
+
+            <on-error-continue type="CONNECTIVITY:*" logException="true" doc:name="Handle connectivity error">
+                <set-variable variableName="httpStatus" value="#[503]" />
+                <set-payload
+                    value='#[output application/json ---
+{
+  success: false,
+  error: {
+    code: "UPSTREAM_UNAVAILABLE",
+    message: "PokeAPI is unavailable"
+  }
+}]'/>
+            </on-error-continue>
+
+            <on-error-continue type="HTTP:*" logException="true" doc:name="Handle generic HTTP error">
+                <set-variable variableName="httpStatus" value="#[502]" />
+                <set-payload
+                    value='#[output application/json ---
+{
+  success: false,
+  error: {
+    code: "UPSTREAM_HTTP_ERROR",
+    message: error.description default "Unexpected HTTP error calling PokeAPI"
+  }
+}]'/>
+            </on-error-continue>
+
+            <on-error-continue type="ANY" logException="true" doc:name="Handle generic error">
+                <set-variable variableName="httpStatus" value="#[500]" />
+                <set-payload
+                    value='#[output application/json ---
+{
+  success: false,
+  error: {
+    code: "INTERNAL_SERVER_ERROR",
+    message: error.description default error.detailedDescription default "Unknown error"
+  }
+}]'/>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
+    <flow name="health-flow">
+        <http:listener config-ref="httpListenerConfig"
+                       path="/health"
+                       allowedMethods="GET"
+                       doc:name="GET /health"/>
+        <set-payload
+            value='#[output application/json ---
+{
+  status: "UP",
+  app: "pokemon-mule-integration-v3"
+}]'
+            doc:name="Health response"/>
+    </flow>
+
+</mule>

@@ -1,0 +1,5 @@
+http:
+  port: "8081"
+
+pokeapi:
+  responseTimeout: "10000"
