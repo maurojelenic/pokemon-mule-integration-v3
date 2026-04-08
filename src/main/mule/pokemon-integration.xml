@@ -164,6 +164,93 @@ output application/json
         </error-handler>
     </flow>
 
+    <flow name="get-pokemon-by-type-flow">
+        <http:listener config-ref="httpListenerConfig"
+                       path="/pokemon/type/{type}"
+                       allowedMethods="GET"
+                       doc:name="GET /pokemon/type/{type}">
+            <http:response statusCode="#[vars.httpStatus default 200]">
+                <http:headers><![CDATA[#[output application/java --- {"Content-Type": "application/json"}]]]></http:headers>
+            </http:response>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[payload]]]></http:body>
+                <http:headers><![CDATA[#[output application/java --- {"Content-Type": "application/json"}]]]></http:headers>
+            </http:error-response>
+        </http:listener>
+
+        <logger level="INFO" doc:name="Start log" message='#[%dw 2.0&#10;output application/json&#10;---&#10;{&#10;  message: "Request received",&#10;}]' />
+		<set-variable value="#[attributes.uriParams.'type']" doc:name="Set Variable" doc:id="1e146b83-8327-4853-8438-cb16a91e380e" variableName="pokemonType"/>
+		<http:request method="GET" config-ref="pokeApiConfig" path="#['/api/v2/type/' ++ vars.pokemonType]" sendBodyMode="NEVER" doc:name="Call PokeAPI" />
+		<ee:transform doc:name="Map Pokemon Type Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+(payload.pokemon default []) map (item) -> item.pokemon.name]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+
+        <error-handler>
+            <on-error-continue type="HTTP:NOT_FOUND" logException="false" doc:name="Handle 404 from PokeAPI">
+                <set-variable variableName="httpStatus" value="#[404]" />
+                <set-payload
+                    value='#[output application/json ---&#10;{&#10;  success: false,&#10;  error: {&#10;    code: "TYPE_NOT_FOUND",&#10;    message: "Pokemon type not found",&#10;  }&#10;}]'/>
+            </on-error-continue>
+
+            <on-error-continue type="HTTP:TIMEOUT" logException="true" doc:name="Handle timeout">
+                <set-variable variableName="httpStatus" value="#[504]" />
+                <set-payload
+                    value='#[output application/json ---
+{
+  success: false,
+  error: {
+    code: "UPSTREAM_TIMEOUT",
+    message: "Timeout calling PokeAPI"
+  }
+}]'/>
+            </on-error-continue>
+
+            <on-error-continue type="CONNECTIVITY:*" logException="true" doc:name="Handle connectivity error">
+                <set-variable variableName="httpStatus" value="#[503]" />
+                <set-payload
+                    value='#[output application/json ---
+{
+  success: false,
+  error: {
+    code: "UPSTREAM_UNAVAILABLE",
+    message: "PokeAPI is unavailable"
+  }
+}]'/>
+            </on-error-continue>
+
+            <on-error-continue type="HTTP:*" logException="true" doc:name="Handle generic HTTP error">
+                <set-variable variableName="httpStatus" value="#[502]" />
+                <set-payload
+                    value='#[output application/json ---
+{
+  success: false,
+  error: {
+    code: "UPSTREAM_HTTP_ERROR",
+    message: error.description default "Unexpected HTTP error calling PokeAPI"
+  }
+}]'/>
+            </on-error-continue>
+
+            <on-error-continue type="ANY" logException="true" doc:name="Handle generic error">
+                <set-variable variableName="httpStatus" value="#[500]" />
+                <set-payload
+                    value='#[output application/json ---
+{
+  success: false,
+  error: {
+    code: "INTERNAL_SERVER_ERROR",
+    message: error.description default error.detailedDescription default "Unknown error"
+  }
+}]'/>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
     <flow name="health-flow">
         <http:listener config-ref="httpListenerConfig"
                        path="/health"
